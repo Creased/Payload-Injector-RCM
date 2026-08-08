@@ -89,6 +89,40 @@ PMC(APBDEV_PMC_CNTRL) |= PMC_CNTRL_MAIN_RST;
 Do **not** use `power_set_state(REBOOT_RCM)` — it runs `hw_deinit`, which
 stalls partway through on a bare payload.
 
+## Dumping keys (Lockpick_RCM)
+
+Some payloads need the console's keys — hwtest, for instance, decrypts PRODINFO
+to read the serial, MACs and CAL0, which needs `sd:/switch/prod.keys` for the
+console it is running on. Keys are per-console, so a swapped unit carries the
+previous one's SD card and the wrong keys; you have to re-dump after each swap.
+
+[`lockpick/auto_dump.patch`](lockpick/auto_dump.patch) turns Lockpick_RCM into an
+unattended payload that fits this loop. `make AUTO_DUMP=1` builds a version that
+skips the menu, dumps the sysNAND keys, and PMIC power-cycles back into the
+injector — no button presses. Clone, apply and build:
+
+```sh
+git clone https://github.com/saneki/Lockpick_RCM.git
+cd Lockpick_RCM
+git apply /path/to/Payload-Injector-RCM/lockpick/auto_dump.patch
+make AUTO_DUMP=1        # -> output/Lockpick_RCM.bin
+```
+
+The patch is cut against that fork at `1e357e5` ("Support 19.0.0 keys");
+shchmue's original repo is DMCA-taken-down, so this fork is what stays
+reachable.
+
+Then dump the attached console's keys and wait for it to come back on its own:
+
+```sh
+python3 host_tools/run_lockpick.py --port COM7 \
+        --lockpick /path/to/Lockpick_RCM.bin
+```
+
+The keys land on the SD exactly where an interactive run would put them, so the
+next payload you send picks them up. The patch touches only the `AUTO_DUMP` path,
+so the same tree still builds a normal interactive Lockpick_RCM with plain `make`.
+
 ## Protocol
 
 The host sends a one-byte command; the device answers a `+ok` / `-error` line

@@ -1,0 +1,92 @@
+From Lockpick_RCM AUTO_DUMP patch
+
+Adds `make AUTO_DUMP=1`, an unattended build of Lockpick_RCM for the injector
+sideload loop: it skips the menu, dumps sysNAND keys to sd:/switch/prod.keys,
+and PMIC power-cycles so the modchip re-injects the injector. No button
+presses, so the host regains control on its own.
+
+Base: github.com/saneki/Lockpick_RCM at "Support 19.0.0 keys" (commit 1e357e5).
+Touches only the AUTO_DUMP path; applies cleanly on nearby revisions.
+
+Apply from the Lockpick_RCM checkout root:
+    git apply /path/to/auto_dump.patch      # or:  patch -p1 < auto_dump.patch
+    make AUTO_DUMP=1
+
+---
+--- a/Makefile	2026-08-08 16:43:49.345642900 +0200
++++ b/Makefile	2026-08-08 16:43:55.805446200 +0200
+@@ -42,6 +42,12 @@
+ CUSTOMDEFINES += -DLP_VER_MJ=$(LPVERSION_MAJOR) -DLP_VER_MN=$(LPVERSION_MINOR) -DLP_VER_BF=$(LPVERSION_BUGFX) -DLP_RESERVED=$(LPVERSION_RSVD)
+ CUSTOMDEFINES += -DGFX_INC=$(GFX_INC) -DFFCFG_INC=$(FFCFG_INC)
+ 
++# Unattended key dump for the UART sideload loop: `make AUTO_DUMP=1` skips the
++# menu, dumps sysNAND keys, and power-cycles back into the boot payload.
++ifeq ($(AUTO_DUMP),1)
++CUSTOMDEFINES += -DAUTO_DUMP
++endif
++
+ #CUSTOMDEFINES += -DDEBUG
+ 
+ # UART Logging: Max baudrate 12.5M.
+--- a/source/main.c	2026-08-08 16:43:49.399473000 +0200
++++ b/source/main.c	2026-08-08 16:44:33.995735600 +0200
+@@ -38,6 +38,7 @@
+ #include <storage/sdmmc.h>
+ #include <utils/btn.h>
+ #include <utils/dirlist.h>
++#include <soc/i2c.h>
+ #include <utils/ini.h>
+ #include <utils/sprintf.h>
+ #include <utils/util.h>
+@@ -455,6 +456,34 @@
+ 
+ 	minerva_change_freq(FREQ_800);
+ 
++#ifdef AUTO_DUMP
++	/* Unattended key dump for the UART sideload loop.
++	 *
++	 * Runs the same sysNAND dump the menu entry would, then power-cycles the
++	 * console so the modchip re-injects the sideloader and the host regains
++	 * control - no button presses, no menu, nothing to click. The keys land
++	 * on the SD exactly where an interactive run would put them, so hwtest
++	 * can pick up sd:/switch/prod.keys for the console it is running on.
++	 *
++	 * The reboot is a full PMIC power cycle (MAX77620 SFT_RST with the wake
++	 * event armed), NOT a PMC warm reset: on a modchipped console a warm
++	 * reset lands in RCM and the chip never re-triggers, leaving the console
++	 * silent and needing a manual power cycle.
++	 */
++	gfx_printf("%kAuto-dumping keys (sysNAND)...%k\n", colors[0], 0xFFCCCCCC);
++	dump_sysnand();
++	gfx_printf("%kDone. Rebooting to the sideloader...%k\n", colors[2], 0xFFCCCCCC);
++	msleep(1500);
++
++	u8 reg = i2c_recv_byte(I2C_5, MAX77620_I2C_ADDR, MAX77620_REG_ONOFFCNFG2);
++	reg |= MAX77620_ONOFFCNFG2_SFT_RST_WK;
++	i2c_send_byte(I2C_5, MAX77620_I2C_ADDR, MAX77620_REG_ONOFFCNFG2, reg);
++	i2c_send_byte(I2C_5, MAX77620_I2C_ADDR, MAX77620_REG_ONOFFCNFG1,
++	              MAX77620_ONOFFCNFG1_SFT_RST);
++	while (true)
++		;
++#endif
++
+ 	while (true)
+ 		tui_do_menu(&menu_top);
+ 
+--- a/source/keys/keys.c	2026-08-08 16:43:49.450632300 +0200
++++ b/source/keys/keys.c	2026-08-08 16:44:06.338327300 +0200
+@@ -834,6 +834,14 @@
+     }
+ 
+     minerva_change_freq(FREQ_800);
++#ifdef AUTO_DUMP
++    /* Unattended run: the caller power-cycles straight back into the boot
++     * payload, so there is nobody here to press a button. Blocking on
++     * btn_wait() below is what left the console parked on the results
++     * screen instead of rebooting on its own. */
++    gfx_clear_grey(0x1B);
++    return;
++#endif
+     gfx_printf("\n%kPress VOL+ to save a screenshot\n or another button to return to the menu.\n\n", colors[(color_idx++) % 6]);
+     u8 btn = btn_wait();
+     if (btn == BTN_VOL_UP) {
